@@ -54,17 +54,17 @@ article.open{grid-column:1/-1}
 .ticket.bill{border-right-color:#5fbf8a}.ticket.waiter{border-right-color:#e2654f}
 </style></head><body>
 <header><h1 id="title">منيو الكافيه</h1></header>
-<main><div id="msg" role="status"></div><div id="view">جاري التحميل…</div></main>
+<main><div id="msg" role="status"></div><div id="view">جاري التحميل… (نسخة 2)</div></main>
 <script>
 const fail=t=>{const v=document.getElementById('view');if(v&&v.textContent.startsWith('جاري'))v.textContent='مشكلة في التحميل: '+t};
 addEventListener('error',e=>fail(e.message||'ملف مش راضي يحمل: '+(e.target.src||'')),true);
 addEventListener('unhandledrejection',e=>fail(e.reason?.message||e.reason));
-setTimeout(()=>fail('السيرفر مردش، اتأكد من النت وحدّث الصفحة'),12000);
+setTimeout(()=>fail(window.supabase?'السيرفر مردش (نسخة 2)':'مكتبة السيرفر متحملتش (نسخة 2)، جرّب نت تاني'),8000);
 </script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script>
-const db=supabase.createClient('https://fegekmpusaglktgaawxe.supabase.co','sb_publishable_9cixghAoCt_LBGTZ2kyKSg_nvHnyKVt');
+const db=supabase.createClient('https://fegekmpusaglktgaawxe.supabase.co','sb_publishable_9cixghAoCt_LBGTZ2kyKSg_nvHnyKVt',{auth:{lock:(name,timeout,fn)=>fn()}});
 const $=i=>document.getElementById(i);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const say=t=>$('msg').textContent=t||'';
@@ -124,7 +124,7 @@ async function login(){
 }
 async function staffHome(){
   const {data:{session}}=await db.auth.getSession();
-  if(!session)return loginForm();
+  if(!session)return;
   const uid=session.user.id;
   let {data}=await db.from('cafes').select('*').eq('owner_id',uid).limit(1);
   owner=!!data?.length;
@@ -200,5 +200,5 @@ function qrs(){
     new QRCode(q,{text:location.origin+location.pathname+'?c='+cafe.id+'&t='+t,width:200,height:200});
   }
 }
-cid?customer():staffHome();
+if(cid)customer();else{loginForm();staffHome()}
 </script></body></html>
