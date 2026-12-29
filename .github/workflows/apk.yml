@@ -1,0 +1,177 @@
+name: build-apk
+on:
+  push:
+    paths: ['.github/workflows/apk.yml']
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: project
+        run: |
+          mkdir -p a/app/src/main/java/com/mido/qahwa a/app/src/main/res/drawable
+          cp icon-512.png a/app/src/main/res/drawable/icon.png
+          cat > a/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > a/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.mido.qahwa'
+            compileSdk 34
+            defaultConfig { applicationId 'com.mido.qahwa'; minSdk 26; targetSdk 33; versionCode 2; versionName '2.0' }
+          }
+          EOF
+          cat > a/app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.VIBRATE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.WAKE_LOCK"/>
+            <queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
+            <application android:label="قهوة بلدي" android:icon="@drawable/icon">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:configChanges="orientation|screenSize|keyboardHidden"
+                  android:windowSoftInputMode="adjustResize"
+                  android:theme="@android:style/Theme.Black.NoTitleBar">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".OrderService"/>
+            </application>
+          </manifest>
+          EOF
+          cat > a/app/src/main/java/com/mido/qahwa/MainActivity.java <<'EOF'
+          package com.mido.qahwa;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import android.webkit.*;
+
+          public class MainActivity extends Activity {
+            private WebView w;
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              w = new WebView(this);
+              w.setBackgroundColor(0xFF090807);
+              w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);
+              w.getSettings().setMediaPlaybackRequiresUserGesture(false);
+              w.setWebViewClient(new WebViewClient());
+              w.setWebChromeClient(new WebChromeClient());
+              setContentView(w);
+              w.addJavascriptInterface(new Object() {
+                @JavascriptInterface public void start(String key) {
+                  getSharedPreferences("q", MODE_PRIVATE).edit().putString("key", key).apply();
+                  startForegroundService(new android.content.Intent(MainActivity.this, OrderService.class));
+                }
+                @JavascriptInterface public void stop() {
+                  getSharedPreferences("q", MODE_PRIVATE).edit().clear().apply();
+                  stopService(new android.content.Intent(MainActivity.this, OrderService.class));
+                }
+              }, "Android");
+              if (android.os.Build.VERSION.SDK_INT >= 33)
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+              w.loadUrl("https://murabbi-apk.github.io/Qahoa/");
+            }
+            @Override public void onBackPressed() {
+              if (w.canGoBack()) w.goBack(); else super.onBackPressed();
+            }
+          }
+          EOF
+          cat > a/app/src/main/java/com/mido/qahwa/OrderService.java <<'EOF'
+          package com.mido.qahwa;
+          import android.app.*;
+          import android.content.Intent;
+          import android.os.*;
+          import android.speech.tts.TextToSpeech;
+          import java.io.*;
+          import java.net.*;
+          import java.util.*;
+          import org.json.*;
+
+          public class OrderService extends Service {
+            private volatile boolean running;
+            private volatile String key;
+            private TextToSpeech tts;
+            private PowerManager.WakeLock lock;
+            private final Set<String> seen = new HashSet<>();
+
+            @Override public IBinder onBind(Intent i) { return null; }
+
+            private Notification note(String channel, String text) {
+              PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+              return new Notification.Builder(this, channel).setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("قهوة بلدي").setContentText(text).setContentIntent(open).setAutoCancel(true).build();
+            }
+
+            @Override public int onStartCommand(Intent i, int flags, int id) {
+              NotificationManager nm = getSystemService(NotificationManager.class);
+              nm.createNotificationChannel(new NotificationChannel("bg", "التشغيل في الخلفية", NotificationManager.IMPORTANCE_LOW));
+              nm.createNotificationChannel(new NotificationChannel("orders", "الطلبات", NotificationManager.IMPORTANCE_HIGH));
+              startForeground(1, note("bg", "مستني الطلبات"));
+              key = getSharedPreferences("q", MODE_PRIVATE).getString("key", null);
+              if (key == null) { stopSelf(); return START_NOT_STICKY; }
+              if (!running) {
+                running = true;
+                tts = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) tts.setLanguage(new Locale("ar")); });
+                lock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "qahwa:orders");
+                lock.acquire();
+                new Thread(() -> {
+                  while (running) {
+                    try { check(); } catch (Exception e) { }
+                    SystemClock.sleep(8000);
+                  }
+                }).start();
+              }
+              return START_STICKY;
+            }
+
+            private void check() throws Exception {
+              HttpURLConnection c = (HttpURLConnection) new URL("https://fegekmpusaglktgaawxe.supabase.co/rest/v1/rpc/new_orders").openConnection();
+              c.setConnectTimeout(10000);
+              c.setReadTimeout(10000);
+              c.setRequestMethod("POST");
+              c.setRequestProperty("apikey", "sb_publishable_9cixghAoCt_LBGTZ2kyKSg_nvHnyKVt");
+              c.setRequestProperty("Content-Type", "application/json");
+              c.setDoOutput(true);
+              try (OutputStream o = c.getOutputStream()) { o.write(("{\"p_key\":\"" + key + "\"}").getBytes("UTF-8")); }
+              StringBuilder b = new StringBuilder();
+              try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"))) {
+                String line;
+                while ((line = r.readLine()) != null) b.append(line);
+              }
+              JSONArray a = new JSONArray(b.toString());
+              for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                if (!seen.add(o.getString("id"))) continue;
+                String type = o.getString("type");
+                String what = type.equals("bill") ? "طلب الحساب" : type.equals("waiter") ? "نداء للويتر" : "في طلب جديد";
+                String text = what + "، ترابيزة " + o.getString("table_name");
+                getSystemService(NotificationManager.class).notify(o.getString("id").hashCode(), note("orders", text));
+                if (tts != null) tts.speak(text, TextToSpeech.QUEUE_ADD, null, o.getString("id"));
+              }
+            }
+
+            @Override public void onDestroy() {
+              running = false;
+              if (tts != null) tts.shutdown();
+              if (lock != null && lock.isHeld()) lock.release();
+            }
+          }
+          EOF
+      - run: gradle -p a assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: qahwa-apk, path: a/app/build/outputs/apk/debug/app-debug.apk }
+        
