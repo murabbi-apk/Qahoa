@@ -134,11 +134,13 @@ async function staffHome(){
     if(s.data?.length)({data}=await db.from('cafes').select('*').eq('id',s.data[0].cafe_id));
   }
   if(!data?.length){$('view').innerHTML='<p>الحساب ده مش مربوط بكافيه.</p><button onclick="logout()">خروج</button>';return}
-  cafe=data[0];await loadMenu();await loadOrders();render();
+  cafe=data[0];
+  if(window.Android){const k=await db.rpc('get_waiter_key',{p_cafe:cafe.id});if(k.data)Android.start(k.data);else say('الإشعارات مش مفعلة، شغّل ملف step4')}
+  await loadMenu();await loadOrders();render();
   db.channel('o').on('postgres_changes',{event:'*',schema:'public',table:'orders',filter:'cafe_id=eq.'+cafe.id},refresh).subscribe();
   setInterval(refresh,15000);
 }
-async function logout(){await db.auth.signOut();location.reload()}
+async function logout(){window.Android?.stop();await db.auth.signOut();location.reload()}
 async function loadOrders(){
   const since=new Date(Date.now()-864e5).toISOString();
   const {data,error}=await db.from('orders').select('*').eq('cafe_id',cafe.id).gte('created_at',since).order('created_at');
