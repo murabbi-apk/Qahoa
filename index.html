@@ -52,6 +52,7 @@ article.open{grid-column:1/-1}
 .ticket strong{font:34px Lalezar,Cairo,sans-serif;min-width:56px;text-align:center;color:var(--gold)}
 .ticket span{flex:1;min-width:0;overflow-wrap:anywhere}
 .ticket.bill{border-right-color:#5fbf8a}.ticket.waiter{border-right-color:#e2654f}
+.picks{display:flex;flex-wrap:wrap;gap:8px;width:100%;margin-bottom:6px}.picks button{border-radius:99px}
 </style></head><body>
 <header><h1 id="title">منيو الكافيه</h1></header>
 <main><div id="msg" role="status"></div><div id="view">جاري التحميل… (نسخة 2)</div></main>
@@ -69,7 +70,7 @@ const $=i=>document.getElementById(i);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const say=t=>$('msg').textContent=t||'';
 const P=new URLSearchParams(location.search), cid=P.get('c');
-let cafe,menu=[],cart={},sugar={},note={},orders=[],tab='orders',owner=false,seen=null,audio;
+let cafe,menu=[],cart={},sugar={},note={},orders=[],tab='orders',owner=false,seen=null,audio,lastCat='';
 
 async function loadMenu(){
   const {data,error}=await db.from('menu_items').select('*').eq('cafe_id',cafe.id).eq('active',true).order('category');
@@ -89,8 +90,8 @@ async function customer(){
   <nav class="chips"><button class="p" onclick="pick(-1,this)">الكل</button>${cats().map((c,i)=>`<button onclick="pick(${i},this)">${esc(c)}</button>`).join('')}</nav>`+
   cats().map(c=>`<section><h2>${esc(c)}</h2><div class="grid">`+menu.filter(m=>m.category===c).map(m=>`<article id="c${m.id}">
   <button class="tile" onclick="add('${m.id}',1)"><i>${icon(c,m.name)}</i><b>${esc(m.name)}</b><em>${+m.price} ج</em><span class="count" id="q${m.id}">0</span></button>
-  <div class="tools"><button aria-label="قلل" onclick="add('${m.id}',-1)">−</button><button aria-label="تخصيص" onclick="$('c${m.id}').classList.toggle('open')">⚙ تخصيص</button></div>
-  <div class="opts">${/^(شاي|قهوة)/.test(m.name)?`<select onchange="sugar['${m.id}']=this.value"><option value="">السكر</option><option>مظبوط</option><option value="سادة">سادة (من غير سكر)</option><option>على الريحة</option><option>زيادة</option></select>`:''}<input class="nt" maxlength="60" placeholder="ملاحظاتك" oninput="note['${m.id}']=this.value.trim()"></div></article>`).join('')+'</div></section>').join('')+
+  <div class="tools"><button aria-label="قلل" onclick="add('${m.id}',-1)">−</button><button aria-label="تخصيص" onclick="$('c${m.id}').classList.toggle('open')">✎ السكر والملاحظات</button></div>
+  <div class="opts">${/شاي|قهوة|نسكاف|ينسون|سحلب|حلبة|قرفة|سخن/.test(c+m.name)?`<select onchange="sugar['${m.id}']=this.value"><option value="">السكر</option><option>مظبوط</option><option value="سادة">سادة (من غير سكر)</option><option>على الريحة</option><option>زيادة</option></select>`:''}<input class="nt" maxlength="60" placeholder="ملاحظاتك" oninput="note['${m.id}']=this.value.trim()"></div></article>`).join('')+'</div></section>').join('')+
   `<div class="bar"><button class="orb" onclick="send('waiter',this)">🔔<small>الويتر</small></button><button class="p go" onclick="send('order',this)">اطلب <b id="tot">0 ج</b></button><button class="orb" onclick="send('bill',this)">🧾<small>الحساب</small></button></div>`;
 }
 function pick(i,b){
@@ -169,7 +170,7 @@ function render(){
     const open=orders.filter(o=>o.status!=='done');
     h+=open.length?open.map(o=>`<div class="row ticket ${o.type}"><strong>${esc(o.table_name)}</strong><span>${o.type==='order'?lines(o).map(l=>l.q+' × '+esc(l.m?l.m.name:'صنف محذوف')+' '+esc(l.s)).join('<br>'):o.type==='bill'?'الحساب: '+bill(o)+' ج':'عايز الويتر'}</span><button class="p" onclick="mark('${o.id}','${o.type==='order'&&o.status==='new'?'accepted':'done'}')">${o.type==='order'&&o.status==='new'?'اقبل':'تم'}</button></div>`).join(''):'<p>مفيش طلبات دلوقتي.</p>';
   }else if(tab==='menu'){
-    h+=`<h2>ضيف صنف</h2><div class="row"><input id="nc" list="cl" placeholder="التصنيف (سخن، شيشة، بيتزا)"><datalist id="cl">${cats().map(c=>`<option value="${esc(c)}">`).join('')}</datalist><input id="nn" placeholder="اسم الصنف"><input id="np" type="number" placeholder="السعر"><button class="p" onclick="addItem()">ضيف</button></div><h2>المنيو</h2>`+menu.map(m=>`<div class="row"><b>${esc(m.name)}</b><input type="number" value="${+m.price}" onchange="price('${m.id}',this.value)"><button onclick="del('${m.id}')">امسح</button></div>`).join('');
+    h+=`<h2>ضيف صنف</h2><div class="row"><div class="picks">${[...new Set([...cats(),'مشروبات سخنة','مشروبات ساقعة','شيشة','بيتزا','ساندوتشات','حلويات'])].map(c=>`<button class="${c===lastCat?'p':''}" data-c="${esc(c)}" onclick="choose(this)">${esc(c)}</button>`).join('')}</div><input id="nc" value="${esc(lastCat)}" placeholder="اختار فوق أو اكتب تصنيف جديد"><datalist id="cl">${cats().map(c=>`<option value="${esc(c)}">`).join('')}</datalist><input id="nn" placeholder="اسم الصنف"><input id="np" type="number" placeholder="السعر"><button class="p" onclick="addItem()">ضيف</button></div><h2>المنيو</h2>`+menu.map(m=>`<div class="row"><b>${esc(m.name)}</b><input type="number" value="${+m.price}" onchange="price('${m.id}',this.value)"><button onclick="del('${m.id}')">امسح</button></div>`).join('');
   }else if(tab==='qr'){
     h+=`<div class="row"><input id="n" type="number" placeholder="عدد الترابيزات"><button class="p" onclick="qrs()">اعمل QR</button></div><div id="qrs"></div>`;
   }else{
@@ -179,9 +180,14 @@ function render(){
 }
 async function done(res,ok){if(res.error)return say('حصلت مشكلة: '+res.error.message);say(ok);await loadMenu();await loadOrders();render()}
 async function mark(id,status){done(await db.from('orders').update({status}).eq('id',id))}
+function choose(b){
+  lastCat=$('nc').value=b.dataset.c;
+  document.querySelectorAll('.picks button').forEach(e=>e.className=e===b?'p':'');
+}
 async function addItem(){
   const category=$('nc').value.trim(),name=$('nn').value.trim(),price=+$('np').value;
   if(!category||!name||!(price>0))return say('اكتب التصنيف والاسم والسعر');
+  lastCat=category;
   done(await db.from('menu_items').insert({cafe_id:cafe.id,category,name,price}),'اتضاف');
 }
 async function price(id,v){if(+v>0)done(await db.from('menu_items').update({price:+v}).eq('id',id),'اتغير السعر')}
