@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>منيو الكافيه</title>
+<link href="https://fonts.googleapis.com/css2?family=Lalezar&family=Cairo:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#fbf4ea;--card:#fff;--ink:#2b1608;--acc:#b4461b;--line:#f0dcc4}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#140b07;--card:#24140d;--ink:#fdf0e0;--acc:#ff8a4c;--line:#4a2b18}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px Cairo,Tahoma,sans-serif}
+header{background:linear-gradient(135deg,#3a1406,#c2410c);color:#fff;text-align:center;padding:22px;border-radius:0 0 28px 28px}
+h1{font:44px Lalezar,Cairo,sans-serif;margin:0}
+h2{font:26px Lalezar,Cairo,sans-serif;color:var(--acc);margin:18px 0 6px}
+main{max-width:480px;margin:auto;padding:0 14px 90px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:12px;margin:8px 0;flex-wrap:wrap}
+button,input,select{font:700 15px Cairo,Tahoma,sans-serif;border-radius:99px;border:1px solid var(--line);padding:9px 14px;background:var(--card);color:var(--ink);min-width:0}
+input{flex:1}
+button{cursor:pointer}
+button.p{background:linear-gradient(135deg,#ff9f1c,#e0245e);color:#fff;border:0}
+.bar{display:flex;gap:8px;position:fixed;bottom:0;left:0;right:0;padding:10px;background:var(--card);justify-content:center}
+#msg{text-align:center;font-weight:700;margin:10px}
+.qr{background:#fff;color:#000;text-align:center;padding:14px;border-radius:12px;margin:10px 0}
+.qr img{margin:auto}
+</style></head><body>
+<header><h1 id="title">منيو الكافيه</h1></header>
+<main><div id="msg" role="status"></div><div id="view">جاري التحميل…</div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const db=supabase.createClient('https://fegekmpusaglktgaawxe.supabase.co','sb_publishable_9cixghAoCt_LBGTZ2kyKSg_nvHnyKVt');
+const $=i=>document.getElementById(i);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const say=t=>$('msg').textContent=t||'';
+const P=new URLSearchParams(location.search), cid=P.get('c');
+let cafe,menu=[],cart={},sugar={},orders=[],tab='orders',owner=false,seen=null,audio;
+
+async function loadMenu(){
+  const {data,error}=await db.from('menu_items').select('*').eq('cafe_id',cafe.id).eq('active',true).order('category');
+  if(error)return say('مشكلة في تحميل المنيو');
+  menu=data;
+}
+const cats=()=>[...new Set(menu.map(m=>m.category))];
+const active=()=>cafe.paid_until>=new Date().toISOString().slice(0,10);
+
+/* الزبون */
+async function customer(){
+  const {data}=await db.from('cafes').select('id,name,paid_until').eq('id',cid).maybeSingle();
+  if(!data){$('view').textContent='المنيو مش متاح حالياً، اطلب من الويتر.';return}
+  cafe=data;$('title').textContent=cafe.name;await loadMenu();
+  $('view').innerHTML=`<div class="row"><b>ترابيزتك</b><input id="tb" maxlength="30" value="${esc(P.get('t'))}"></div>`+
+    cats().map(c=>`<h2>${esc(c)}</h2>`+menu.filter(m=>m.category===c).map(m=>`<div class="row"><span><b>${esc(m.name)}</b><br>${+m.price} ج</span>${/^(شاي|قهوة)/.test(m.name)?`<select onchange="sugar['${m.id}']=this.value"><option>مظبوط</option><option>سادة</option><option>زيادة</option></select>`:''}<span><button onclick="add('${m.id}',1)">+</button> <b id="q${m.id}">0</b> <button onclick="add('${m.id}',-1)">−</button></span></div>`).join('')).join('')+
+    `<div class="bar"><button class="p" onclick="send('order',this)">اطلب</button><button onclick="send('waiter',this)">نادي الويتر</button><button onclick="send('bill',this)">الحساب</button></div>`;
+}
+function add(id,d){cart[id]=Math.max(0,(cart[id]||0)+d);$('q'+id).textContent=cart[id]}
+async function send(type,btn){
+  const table_name=$('tb').value.trim();
+  if(!table_name)return say('اكتب رقم الترابيزة الأول');
+  const items=type==='order'?Object.entries(cart).filter(x=>x[1]).map(([id,q])=>({id,q,s:sugar[id]||''})):[];
+  if(type==='order'&&!items.length)return say('اختار حاجة من المنيو');
+  btn.disabled=true;
+  const {error}=await db.from('orders').insert({cafe_id:cafe.id,table_name,type,items});
+  setTimeout(()=>btn.disabled=false,4000);
+  if(error)return say('متبعتش، نادي الويتر');
+  if(type==='order'){cart={};menu.forEach(m=>$('q'+m.id).textContent=0)}
+  say(type==='order'?'طلبك وصل':'الويتر جاي لك');scrollTo(0,0);
+}
+
+/* صاحب القهوة والويتر */
+function loginForm(){
+  $('view').innerHTML=`<h2>دخول الكافيه</h2><div class="row"><input id="em" type="email" placeholder="الإيميل"></div><div class="row"><input id="pw" type="password" placeholder="كلمة السر"></div><button class="p" onclick="login()">دخول</button>`;
+}
+async function login(){
+  audio=new AudioContext();
+  const {error}=await db.auth.signInWithPassword({email:$('em').value.trim(),password:$('pw').value});
+  if(error)return say(error.message==='Invalid login credentials'?'الإيميل أو كلمة السر غلط':'خطأ: '+error.message);
+  say('');staffHome();
+}
+async function staffHome(){
+  const {data:{session}}=await db.auth.getSession();
+  if(!session)return loginForm();
+  const uid=session.user.id;
+  let {data}=await db.from('cafes').select('*').eq('owner_id',uid).limit(1);
+  owner=!!data?.length;
+  if(!owner){
+    const s=await db.from('staff').select('cafe_id').eq('user_id',uid).limit(1);
+    if(s.data?.length)({data}=await db.from('cafes').select('*').eq('id',s.data[0].cafe_id));
+  }
+  if(!data?.length){$('view').innerHTML='<p>الحساب ده مش مربوط بكافيه.</p><button onclick="logout()">خروج</button>';return}
+  cafe=data[0];await loadMenu();await loadOrders();render();
+  db.channel('o').on('postgres_changes',{event:'*',schema:'public',table:'orders',filter:'cafe_id=eq.'+cafe.id},refresh).subscribe();
+  setInterval(refresh,15000);
+}
+async function logout(){await db.auth.signOut();location.reload()}
+async function loadOrders(){
+  const since=new Date(Date.now()-864e5).toISOString();
+  const {data,error}=await db.from('orders').select('*').eq('cafe_id',cafe.id).gte('created_at',since).order('created_at');
+  if(error)return say('النت فيه مشكلة');
+  const fresh=data.filter(o=>o.status==='new');
+  if(seen&&fresh.some(o=>!seen.has(o.id)))beep();
+  seen=new Set(fresh.map(o=>o.id));orders=data;
+}
+async function refresh(){await loadOrders();if(tab==='orders')render()}
+function beep(){navigator.vibrate?.(300);if(!audio)return;const o=audio.createOscillator();o.connect(audio.destination);o.start();o.stop(audio.currentTime+.4)}
+const lines=o=>Array.isArray(o.items)?o.items.map(i=>({m:menu.find(x=>x.id===i?.id),q:+i?.q||0,s:i?.s})):[];
+function bill(b){
+  let t=0;
+  for(const o of orders){
+    if(o.id===b.id)break;
+    if(o.table_name!==b.table_name)continue;
+    if(o.type==='bill'&&o.status==='done')t=0;
+    if(o.type==='order')lines(o).forEach(l=>t+=(l.m?+l.m.price:0)*l.q);
+  }
+  return t;
+}
+function render(){
+  $('title').textContent=cafe.name;
+  const tabs=[['orders','الطلبات']].concat(owner?[['menu','المنيو'],['qr','QR'],['sub','الاشتراك']]:[]);
+  if(!active()&&owner)tab='sub';
+  let h=`<div class="row">${tabs.map(([k,n])=>`<button class="${k===tab?'p':''}" onclick="tab='${k}';say();render()">${n}</button>`).join('')}<button onclick="logout()">خروج</button></div>`;
+  if(!active()&&!owner)h+='<p>الاشتراك خلص، بلّغ صاحب الكافيه.</p>';
+  else if(tab==='orders'){
+    const open=orders.filter(o=>o.status!=='done');
+    h+=open.length?open.map(o=>`<div class="row"><span><b>ترابيزة ${esc(o.table_name)}</b><br>${o.type==='order'?lines(o).map(l=>l.q+' × '+esc(l.m?l.m.name:'صنف محذوف')+' '+esc(l.s)).join('<br>'):o.type==='bill'?'الحساب: '+bill(o)+' ج':'عايز الويتر'}</span><button class="p" onclick="mark('${o.id}','${o.type==='order'&&o.status==='new'?'accepted':'done'}')">${o.type==='order'&&o.status==='new'?'اقبل':'تم'}</button></div>`).join(''):'<p>مفيش طلبات دلوقتي.</p>';
+  }else if(tab==='menu'){
+    h+=`<h2>ضيف صنف</h2><div class="row"><input id="nc" list="cl" placeholder="التصنيف (سخن، شيشة، بيتزا)"><datalist id="cl">${cats().map(c=>`<option value="${esc(c)}">`).join('')}</datalist><input id="nn" placeholder="اسم الصنف"><input id="np" type="number" placeholder="السعر"><button class="p" onclick="addItem()">ضيف</button></div><h2>المنيو</h2>`+menu.map(m=>`<div class="row"><b>${esc(m.name)}</b><input type="number" value="${+m.price}" onchange="price('${m.id}',this.value)"><button onclick="del('${m.id}')">امسح</button></div>`).join('');
+  }else if(tab==='qr'){
+    h+=`<div class="row"><input id="n" type="number" placeholder="عدد الترابيزات"><button class="p" onclick="qrs()">اعمل QR</button></div><div id="qrs"></div>`;
+  }else{
+    h+=`<div class="row"><b>${active()?'اشتراكك شغال لحد '+esc(cafe.paid_until):'الاشتراك خلص'}</b><span>199 ج شهرياً</span></div><div class="row"><input id="cd" dir="ltr" placeholder="كود التفعيل"><button class="p" onclick="redeem()">فعّل</button></div><h2>اسم الكافيه</h2><div class="row"><input maxlength="30" value="${esc(cafe.name)}" onchange="rename(this.value)"></div>`;
+  }
+  $('view').innerHTML=h;
+}
+async function done(res,ok){if(res.error)return say('حصلت مشكلة: '+res.error.message);say(ok);await loadMenu();await loadOrders();render()}
+async function mark(id,status){done(await db.from('orders').update({status}).eq('id',id))}
+async function addItem(){
+  const category=$('nc').value.trim(),name=$('nn').value.trim(),price=+$('np').value;
+  if(!category||!name||!(price>0))return say('اكتب التصنيف والاسم والسعر');
+  done(await db.from('menu_items').insert({cafe_id:cafe.id,category,name,price}),'اتضاف');
+}
+async function price(id,v){if(+v>0)done(await db.from('menu_items').update({price:+v}).eq('id',id),'اتغير السعر')}
+async function del(id){done(await db.from('menu_items').delete().eq('id',id),'اتمسح')}
+async function rename(v){const name=v.trim();if(!name)return;const r=await db.from('cafes').update({name}).eq('id',cafe.id);if(!r.error)cafe.name=name;done(r,'اتغير الاسم')}
+async function redeem(){
+  const r=await db.rpc('redeem_code',{p_cafe:cafe.id,p_code:$('cd').value});
+  if(!r.error){cafe.paid_until=r.data;tab='orders'}
+  done(r,'اتفعل الاشتراك');
+}
+function qrs(){
+  const n=Math.min(+$('n').value||0,60),box=$('qrs');box.innerHTML='';
+  for(let t=1;t<=n;t++){
+    const d=document.createElement('div');d.className='qr';d.innerHTML=`<b>ترابيزة ${t}</b>`;
+    const q=document.createElement('div');d.append(q);box.append(d);
+    new QRCode(q,{text:location.origin+location.pathname+'?c='+cafe.id+'&t='+t,width:200,height:200});
+  }
+}
+cid?customer():staffHome();
+</script></body></html>
