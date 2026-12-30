@@ -70,13 +70,14 @@ const $=i=>document.getElementById(i);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const say=t=>$('msg').textContent=t||'';
 const P=new URLSearchParams(location.search), cid=P.get('c');
-let cafe,menu=[],cart={},sugar={},note={},orders=[],tab='orders',owner=false,seen=null,audio,lastCat='',waiters=[],invoices=[],d1=new Date().toLocaleDateString('en-CA'),d2=d1,shifts=[],recent=[],attendance=[],unlocked=false,me=globalThis.localStorage?.getItem('waiter')||'';
+let cafe,menu=[],cart={},sugar={},note={},orders=[],tab='orders',owner=false,seen=null,audio,lastCat='',waiters=[],invoices=[],d1=new Date().toLocaleDateString('en-CA'),d2=d1,shifts=[],recent=[],attendance=[],unlocked=false,mine=[],tracking,me=globalThis.localStorage?.getItem('waiter')||'';
 
 async function loadMenu(){
   const {data,error}=await db.from('menu_items').select('*').eq('cafe_id',cafe.id).eq('active',true).order('category');
   if(error)return say('مشكلة في تحميل المنيو');
   menu=data;
 }
+const today=()=>new Date().toLocaleDateString('en-CA');
 const cats=()=>[...new Set(menu.map(m=>m.category))];
 const active=()=>cafe.paid_until>=new Date().toISOString().slice(0,10);
 
@@ -89,10 +90,16 @@ async function customer(){
   $('view').innerHTML=`<label class="seat"><span>ترابيزة</span><input id="tb" maxlength="30" value="${esc(P.get('t'))}" placeholder="؟"></label>
   <nav class="chips"><button class="p" onclick="pick(-1,this)">الكل</button>${cats().map((c,i)=>`<button onclick="pick(${i},this)">${esc(c)}</button>`).join('')}</nav>`+
   cats().map(c=>`<section><h2>${esc(c)}</h2><div class="grid">`+menu.filter(m=>m.category===c).map(m=>`<article id="c${m.id}">
-  <button class="tile" onclick="add('${m.id}',1)"><i>${icon(c,m.name)}</i><b>${esc(m.name)}</b><em>${+m.price} ج</em><span class="count" id="q${m.id}">0</span></button>
+  <button class="tile" ${m.sold_out===today()?'disabled':''} onclick="add('${m.id}',1)"><i>${icon(c,m.name)}</i><b>${esc(m.name)}</b><em>${m.sold_out===today()?'خلصان النهارده':+m.price+' ج'}</em><span class="count" id="q${m.id}">0</span></button>
   <div class="tools"><button aria-label="قلل" onclick="add('${m.id}',-1)">−</button><button aria-label="تخصيص" onclick="$('c${m.id}').classList.toggle('open')">✎ السكر والملاحظات</button></div>
   <div class="opts">${/شاي|قهوة|نسكاف|ينسون|سحلب|حلبة|قرفة|سخن/.test(c+m.name)?`<select onchange="sugar['${m.id}']=this.value"><option value="">السكر</option><option>مظبوط</option><option value="سادة">سادة (من غير سكر)</option><option>على الريحة</option><option>زيادة</option></select>`:''}<input class="nt" maxlength="60" placeholder="ملاحظاتك" oninput="note['${m.id}']=this.value.trim()"></div></article>`).join('')+'</div></section>').join('')+
   `<div class="bar"><button class="orb" onclick="send('waiter',this)">🔔<small>الويتر</small></button><button class="p go" onclick="send('order',this)">اطلب <b id="tot">0 ج</b></button><button class="orb" onclick="send('bill',this)">🧾<small>الحساب</small></button></div>`;
+}
+async function track(){
+  const r=await db.rpc('order_status',{p_ids:mine.slice(-5)});
+  if(r.error||!r.data)return;
+  const names={new:'📨 طلبك اتبعت',accepted:'👨‍🍳 طلبك بيتحضر',ready:'🚶 طلبك جاي لك',done:'✅ طلبك وصل'};
+  say(mine.slice(-5).map(id=>names[r.data.find(o=>o.id===id)?.status]).filter(Boolean).join(' · '));
 }
 function pick(i,b){
   document.querySelectorAll('section').forEach((e,j)=>e.hidden=i>=0&&i!==j);
@@ -106,7 +113,9 @@ async function send(type,btn){
   const items=type==='order'?Object.entries(cart).filter(x=>x[1]).map(([id,q])=>({id,q,s:[sugar[id],note[id]].filter(Boolean).join(' - ')})):[];
   if(type==='order'&&!items.length)return say('اختار حاجة من المنيو');
   btn.disabled=true;
-  const {error}=await db.from('orders').insert({cafe_id:cafe.id,table_name,type,items});
+  const id=crypto.randomUUID();
+  const {error}=await db.from('orders').insert({id,cafe_id:cafe.id,table_name,type,items});
+  if(!error&&type==='order'){mine.push(id);track();tracking??=setInterval(track,8000)}
   setTimeout(()=>btn.disabled=false,4000);
   if(error)return say('متبعتش، نادي الويتر');
   if(type==='order'){cart={};sugar={};note={};document.querySelectorAll('.nt,#view select').forEach(e=>e.value='');menu.forEach(m=>{$('q'+m.id).textContent=0;$('c'+m.id).classList.remove('on','open')});total()}
@@ -145,11 +154,11 @@ async function loadOrders(){
   const since=new Date(Date.now()-864e5).toISOString();
   const {data,error}=await db.from('orders').select('*').eq('cafe_id',cafe.id).gte('created_at',since).order('created_at');
   if(error)return say('النت فيه مشكلة');
-  const fresh=data.filter(o=>o.status==='new');
-  if(seen&&fresh.some(o=>!seen.has(o.id)))beep();
-  seen=new Set(fresh.map(o=>o.id));orders=data;
+  const fresh=data.filter(o=>o.status==='new'||o.status==='ready');
+  if(seen&&fresh.some(o=>!seen.has(o.id+o.status)))beep();
+  seen=new Set(fresh.map(o=>o.id+o.status));orders=data;
 }
-async function refresh(){await loadOrders();if(tab==='orders')await loadBooks();if(tab==='orders')render()}
+async function refresh(){await loadOrders();if(tab==='orders')await loadBooks();if(tab==='kitchen')render();if(tab==='orders')render()}
 function beep(){navigator.vibrate?.(300);if(!audio)return;const o=audio.createOscillator();o.connect(audio.destination);o.start();o.stop(audio.currentTime+.4)}
 const lines=o=>Array.isArray(o.items)?o.items.map(i=>{const m=menu.find(x=>x.id===i?.id);return{n:i?.n??m?.name??'صنف محذوف',p:+(i?.p??m?.price??0),q:+i?.q||0,s:i?.s||''}}):[];
 const sum=l=>l.reduce((t,x)=>t+x.p*x.q,0);
@@ -197,14 +206,15 @@ async function endShift(id){
 }
 async function go(k){
   say();
-  if(k!=='orders'&&!unlocked){
+  const free=['orders','kitchen','report'].includes(k);
+  if(!free&&!unlocked){
     const pin=prompt('رقم صاحب القهوة السري (أول مرة اختار رقم من 4 لـ 8 أرقام)');
     if(!pin)return;
     const r=await db.rpc('owner_pin',{p_cafe:cafe.id,p_pin:pin});
     if(r.error||!r.data)return say(r.error?'شغّل ملف step6':'الرقم غلط');
     unlocked=true;
   }
-  if(k==='orders')unlocked=false;
+  if(free)unlocked=false;
   tab=k;await loadBooks();render();
 }
 async function pay(i){
@@ -220,9 +230,22 @@ function shiftBar(){
     return `<div class="row"><b>${esc(me)}: ${l.length} فاتورة = ${paid(l)} ج</b><small>حضور ${clock(mine.started_at)}</small><button onclick="keep('');render()">بدّل الويتر</button><button onclick="endShift('${mine.id}')">انصراف</button></div>`}
   return '<h2>سجل حضورك</h2><div class="dock">'+(waiters.map((w,i)=>`<button onclick="enter(${i})">${openShift(w.name)?'🟢 ':''}${esc(w.name)}<br><small>${hm(w.from_time)}</small></button>`).join('')||'<p>صاحب القهوة يضيف الويترز من تاب الويترز.</p>')+'</div>';
 }
+function kitchen(){
+  const l=orders.filter(o=>o.type==='order'&&(o.status==='new'||o.status==='accepted'));
+  return '<h2>طلبات البوفيه</h2>'+(l.map(o=>`<div class="row ticket"><strong>${esc(o.table_name)}</strong><span>${lines(o).map(x=>`<b>${x.q} × ${esc(x.n)}</b> ${esc(x.s)}`).join('<br>')}</span><button class="p" onclick="mark('${o.id}','ready')">جاهز</button></div>`).join('')||'<p>مفيش طلبات.</p>');
+}
+async function move(i){
+  const t=[...new Set(open_().map(o=>o.table_name))][i],to=prompt('تنقل ترابيزة '+t+' على ترابيزة كام؟')?.trim();
+  if(!to||to===t)return;
+  done(await db.from('orders').update({table_name:to}).eq('cafe_id',cafe.id).eq('table_name',t).is('invoice_id',null),'اتنقلت على ترابيزة '+to);
+}
+async function soldOut(id){
+  const m=menu.find(x=>x.id===id);
+  done(await db.from('menu_items').update({sold_out:m.sold_out===today()?null:today()}).eq('id',id),'اتظبط');
+}
 function tables(){
   const l=[...new Set(open_().map(o=>o.table_name))];
-  return l.length?'<h2>ترابيزات عليها حساب</h2>'+l.map((t,i)=>`<div class="row ticket bill"><strong>${esc(t)}</strong><span>${sum(open_(t).flatMap(lines))} ج</span><button class="p" onclick="pay(${i})">اتحاسب</button></div>`).join(''):'';
+  return l.length?'<h2>ترابيزات عليها حساب</h2>'+l.map((t,i)=>`<div class="row ticket bill"><strong>${esc(t)}</strong><span>${sum(open_(t).flatMap(lines))} ج</span><button onclick="move(${i})">نقل</button><button class="p" onclick="pay(${i})">اتحاسب</button></div>`).join(''):'';
 }
 function range(n){
   const a=new Date();d2=a.toLocaleDateString('en-CA');a.setDate(a.getDate()-n+1);d1=a.toLocaleDateString('en-CA');
@@ -253,19 +276,21 @@ async function addWaiter(){
 async function delWaiter(id){if(confirm('تمسح الويتر؟'))done(await db.from('waiters').delete().eq('id',id),'اتمسح')}
 function render(){
   $('title').textContent=cafe.name;
-  const tabs=[['orders','الطلبات']].concat(owner?[['report','الجرد'],['staff','الويترز'],['menu','المنيو'],['qr','QR'],['sub','الاشتراك']]:[]);
+  const tabs=[['orders','الطلبات'],['kitchen','البوفيه'],['report','الجرد']].concat(owner?[['staff','الويترز'],['menu','المنيو'],['qr','QR'],['sub','الاشتراك']]:[]);
   if(!active()&&owner)tab='sub';
   let h=`<div class="dock">${tabs.map(([k,n])=>`<button class="${k===tab?'p':''}" onclick="go('${k}')">${n}</button>`).join('')}<button onclick="logout()">خروج</button></div>`;
   if(!active()&&!owner)h+='<p>الاشتراك خلص، بلّغ صاحب الكافيه.</p>';
   else if(tab==='orders'){
     const open=orders.filter(o=>o.status!=='done');
-    h+=shiftBar()+tables()+(open.length?open.map(o=>`<div class="row ticket ${o.type}"><strong>${esc(o.table_name)}</strong><span>${o.type==='order'?lines(o).map(l=>l.q+' × '+esc(l.n)+' '+esc(l.s)).join('<br>'):o.type==='bill'?'الحساب: '+bill(o)+' ج':'عايز الويتر'}</span><button class="p" onclick="mark('${o.id}','${o.type==='order'&&o.status==='new'?'accepted':'done'}')">${o.type==='order'&&o.status==='new'?'اقبل':'تم'}</button></div>`).join(''):'<p>مفيش طلبات دلوقتي.</p>');
+    h+=shiftBar()+tables()+(open.length?open.map(o=>`<div class="row ticket ${o.type}"><strong>${esc(o.table_name)}</strong><span>${o.status==='ready'?'<b>✅ جاهز</b><br>':''}${o.type==='order'?lines(o).map(l=>l.q+' × '+esc(l.n)+' '+esc(l.s)).join('<br>'):o.type==='bill'?'الحساب: '+bill(o)+' ج':'عايز الويتر'}</span><button class="p" onclick="mark('${o.id}','${o.type==='order'&&o.status==='new'?'accepted':'done'}')">${o.type==='order'&&o.status==='new'?'اقبل':'تم'}</button></div>`).join(''):'<p>مفيش طلبات دلوقتي.</p>');
+  }else if(tab==='kitchen'){
+    h+=kitchen();
   }else if(tab==='report'){
     h+=report();
   }else if(tab==='staff'){
     h+=staffTab();
   }else if(tab==='menu'){
-    h+=`<h2>ضيف صنف</h2><div class="row"><div class="picks">${[...new Set([...cats(),'مشروبات سخنة','مشروبات ساقعة','شيشة','بيتزا','ساندوتشات','حلويات'])].map(c=>`<button class="${c===lastCat?'p':''}" data-c="${esc(c)}" onclick="choose(this)">${esc(c)}</button>`).join('')}</div><input id="nc" value="${esc(lastCat)}" placeholder="اختار فوق أو اكتب تصنيف جديد"><datalist id="cl">${cats().map(c=>`<option value="${esc(c)}">`).join('')}</datalist><input id="nn" placeholder="اسم الصنف"><input id="np" type="number" placeholder="السعر"><button class="p" onclick="addItem()">ضيف</button></div><h2>المنيو</h2>`+menu.map(m=>`<div class="row"><b>${esc(m.name)}</b><input type="number" value="${+m.price}" onchange="price('${m.id}',this.value)"><button onclick="del('${m.id}')">امسح</button></div>`).join('');
+    h+=`<h2>ضيف صنف</h2><div class="row"><div class="picks">${[...new Set([...cats(),'مشروبات سخنة','مشروبات ساقعة','شيشة','بيتزا','ساندوتشات','حلويات'])].map(c=>`<button class="${c===lastCat?'p':''}" data-c="${esc(c)}" onclick="choose(this)">${esc(c)}</button>`).join('')}</div><input id="nc" value="${esc(lastCat)}" placeholder="اختار فوق أو اكتب تصنيف جديد"><datalist id="cl">${cats().map(c=>`<option value="${esc(c)}">`).join('')}</datalist><input id="nn" placeholder="اسم الصنف"><input id="np" type="number" placeholder="السعر"><button class="p" onclick="addItem()">ضيف</button></div><h2>المنيو</h2>`+menu.map(m=>`<div class="row"><b>${esc(m.name)}</b><input type="number" value="${+m.price}" onchange="price('${m.id}',this.value)"><button class="${m.sold_out===today()?'p':''}" onclick="soldOut('${m.id}')">${m.sold_out===today()?'رجّعه':'خلصان'}</button><button onclick="del('${m.id}')">امسح</button></div>`).join('');
   }else if(tab==='qr'){
     h+=`<div class="row"><input id="n" type="number" placeholder="عدد الترابيزات"><button class="p" onclick="qrs()">اعمل QR</button></div><div id="qrs"></div>`;
   }else{
