@@ -70,7 +70,7 @@ const $=i=>document.getElementById(i);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const say=t=>$('msg').textContent=t||'';
 const P=new URLSearchParams(location.search), cid=P.get('c');
-let cafe,menu=[],cart={},sugar={},note={},orders=[],tab='orders',owner=false,seen=null,audio,lastCat='';
+let cafe,menu=[],cart={},sugar={},note={},orders=[],tab='orders',owner=false,seen=null,audio,lastCat='',waiters=[],invoices=[],day=new Date().toLocaleDateString('en-CA'),me=globalThis.localStorage?.getItem('waiter')||'';
 
 async function loadMenu(){
   const {data,error}=await db.from('menu_items').select('*').eq('cafe_id',cafe.id).eq('active',true).order('category');
@@ -136,7 +136,7 @@ async function staffHome(){
   if(!data?.length){$('view').innerHTML='<p>الحساب ده مش مربوط بكافيه.</p><button onclick="logout()">خروج</button>';return}
   cafe=data[0];
   if(window.Android){const k=await db.rpc('get_waiter_key',{p_cafe:cafe.id});if(k.data)Android.start(k.data);else say('الإشعارات مش مفعلة، شغّل ملف step4')}
-  await loadMenu();await loadOrders();render();
+  await loadMenu();await loadOrders();await loadBooks();render();
   db.channel('o').on('postgres_changes',{event:'*',schema:'public',table:'orders',filter:'cafe_id=eq.'+cafe.id},refresh).subscribe();
   setInterval(refresh,15000);
 }
@@ -151,26 +151,69 @@ async function loadOrders(){
 }
 async function refresh(){await loadOrders();if(tab==='orders')render()}
 function beep(){navigator.vibrate?.(300);if(!audio)return;const o=audio.createOscillator();o.connect(audio.destination);o.start();o.stop(audio.currentTime+.4)}
-const lines=o=>Array.isArray(o.items)?o.items.map(i=>({m:menu.find(x=>x.id===i?.id),q:+i?.q||0,s:i?.s})):[];
-function bill(b){
-  let t=0;
-  for(const o of orders){
-    if(o.id===b.id)break;
-    if(o.table_name!==b.table_name)continue;
-    if(o.type==='bill'&&o.status==='done')t=0;
-    if(o.type==='order')lines(o).forEach(l=>t+=(l.m?+l.m.price:0)*l.q);
-  }
-  return t;
+const lines=o=>Array.isArray(o.items)?o.items.map(i=>{const m=menu.find(x=>x.id===i?.id);return{n:i?.n??m?.name??'صنف محذوف',p:+(i?.p??m?.price??0),q:+i?.q||0,s:i?.s||''}}):[];
+const sum=l=>l.reduce((t,x)=>t+x.p*x.q,0);
+const open_=t=>orders.filter(o=>o.type==='order'&&!o.invoice_id&&o.items?.[0]?.p!=null&&(t==null||o.table_name===t));
+const bill=b=>sum(open_(b.table_name).flatMap(lines));
+const hm=t=>{const[h,m]=String(t).split(':');return (h%12||12)+':'+m+(h<12?' صباحاً':' مساءً')};
+const pick12=(id,h,pm)=>`<select id="${id}h" aria-label="الساعة">${[1,2,3,4,5,6,7,8,9,10,11,12].map(n=>`<option ${n===h?'selected':''}>${n}</option>`).join('')}</select><select id="${id}m" aria-label="الدقايق"><option>00</option><option>15</option><option>30</option><option>45</option></select><select id="${id}p" aria-label="صباحاً أو مساءً"><option value="0">صباحاً</option><option value="12" ${pm?'selected':''}>مساءً</option></select>`;
+const time24=id=>String($(id+'h').value%12+ +$(id+'p').value).padStart(2,'0')+':'+$(id+'m').value;
+async function loadBooks(){
+  const a=new Date(day+'T00:00:00'),z=new Date(a);z.setDate(z.getDate()+1);
+  const w=await db.from('waiters').select('*').eq('cafe_id',cafe.id).order('from_time');
+  const v=await db.from('invoices').select('*').eq('cafe_id',cafe.id).gte('created_at',a.toISOString()).lt('created_at',z.toISOString()).order('no');
+  if(w.error||v.error)return say('شغّل ملف step5 في Supabase');
+  waiters=w.data||[];invoices=v.data||[];
 }
+function setMe(i){me=i<0?'':waiters[i].name;globalThis.localStorage?.setItem('waiter',me);render()}
+async function pay(i){
+  const t=[...new Set(open_().map(o=>o.table_name))][i];
+  if(!me)return say('اختار اسمك وابدأ الشيفت الأول');
+  if(!confirm('ترابيزة '+t+' دفعت '+sum(open_(t).flatMap(lines))+' ج؟'))return;
+  const r=await db.rpc('pay_table',{p_cafe:cafe.id,p_table:t,p_waiter:me});
+  done(r,'فاتورة رقم '+r.data);
+}
+function shiftBar(){
+  if(!me)return '<h2>ابدأ شيفتك</h2><div class="dock">'+(waiters.map((w,i)=>`<button onclick="setMe(${i})">${esc(w.name)}<br><small>${hm(w.from_time)} - ${hm(w.to_time)}</small></button>`).join('')||'<p>صاحب القهوة يضيف الويترز من تاب الويترز.</p>')+'</div>';
+  const mine=invoices.filter(v=>v.waiter===me);
+  return `<div class="row"><b>${esc(me)}: ${mine.length} فاتورة = ${mine.reduce((t,v)=>t+ +v.total,0)} ج</b><button onclick="setMe(-1)">قفل الشيفت</button></div>`;
+}
+function tables(){
+  const l=[...new Set(open_().map(o=>o.table_name))];
+  return l.length?'<h2>ترابيزات عليها حساب</h2>'+l.map((t,i)=>`<div class="row ticket bill"><strong>${esc(t)}</strong><span>${sum(open_(t).flatMap(lines))} ج</span><button class="p" onclick="pay(${i})">اتحاسب</button></div>`).join(''):'';
+}
+function report(){
+  const total=l=>l.reduce((t,v)=>t+ +v.total,0), items={}, by={};
+  invoices.forEach(v=>{(by[v.waiter]??=[]).push(v);lines(v).forEach(x=>items[x.n]=(items[x.n]||0)+x.q)});
+  return `<div class="row"><b>جرد يوم</b><input type="date" value="${day}" onchange="day=this.value;loadBooks().then(render)"></div>
+  <div class="row ticket"><strong>${total(invoices)}</strong><span>ج · ${invoices.length} فاتورة<br>لسه متحصلش: ${sum(open_().flatMap(lines))} ج</span></div>
+  <h2>الويترز</h2>`+Object.entries(by).map(([n,l])=>{const w=waiters.find(x=>x.name===n);return `<div class="row"><b>${esc(n)}</b><small>${w?hm(w.from_time)+' - '+hm(w.to_time):''}</small><span>${l.length} فاتورة · ${total(l)} ج</span></div>`}).join('')+
+  '<h2>أكتر الأصناف</h2>'+Object.entries(items).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([n,q])=>`<div class="row"><b>${esc(n)}</b><span>${q}</span></div>`).join('')+
+  '<h2>الفواتير</h2>'+invoices.map(v=>`<details class="row"><summary>#${v.no} · ترابيزة ${esc(v.table_name)} · ${+v.total} ج · ${esc(v.waiter)}</summary>${lines(v).map(x=>`<div>${x.q} × ${esc(x.n)} = ${x.p*x.q} ج</div>`).join('')}</details>`).join('');
+}
+function staffTab(){
+  return `<h2>ضيف ويتر</h2><div class="row"><input id="wn" maxlength="30" placeholder="اسم الويتر"></div><div class="row"><b>من</b>${pick12('f',8,false)}</div><div class="row"><b>إلى</b>${pick12('t',4,true)}</div><button class="p" onclick="addWaiter()">ضيف الويتر</button><h2>الويترز</h2>`+
+  (waiters.map(w=>`<div class="row"><b>${esc(w.name)}</b><small>من ${hm(w.from_time)} إلى ${hm(w.to_time)}</small><button onclick="delWaiter('${w.id}')">امسح</button></div>`).join('')||'<p>لسه مفيش ويترز.</p>');
+}
+async function addWaiter(){
+  const name=$('wn').value.trim();
+  if(!name)return say('اكتب اسم الويتر');
+  done(await db.from('waiters').insert({cafe_id:cafe.id,name,from_time:time24('f'),to_time:time24('t')}),'اتضاف');
+}
+async function delWaiter(id){done(await db.from('waiters').delete().eq('id',id),'اتمسح')}
 function render(){
   $('title').textContent=cafe.name;
-  const tabs=[['orders','الطلبات']].concat(owner?[['menu','المنيو'],['qr','QR'],['sub','الاشتراك']]:[]);
+  const tabs=[['orders','الطلبات']].concat(owner?[['report','الجرد'],['staff','الويترز'],['menu','المنيو'],['qr','QR'],['sub','الاشتراك']]:[]);
   if(!active()&&owner)tab='sub';
   let h=`<div class="dock">${tabs.map(([k,n])=>`<button class="${k===tab?'p':''}" onclick="tab='${k}';say();render()">${n}</button>`).join('')}<button onclick="logout()">خروج</button></div>`;
   if(!active()&&!owner)h+='<p>الاشتراك خلص، بلّغ صاحب الكافيه.</p>';
   else if(tab==='orders'){
     const open=orders.filter(o=>o.status!=='done');
-    h+=open.length?open.map(o=>`<div class="row ticket ${o.type}"><strong>${esc(o.table_name)}</strong><span>${o.type==='order'?lines(o).map(l=>l.q+' × '+esc(l.m?l.m.name:'صنف محذوف')+' '+esc(l.s)).join('<br>'):o.type==='bill'?'الحساب: '+bill(o)+' ج':'عايز الويتر'}</span><button class="p" onclick="mark('${o.id}','${o.type==='order'&&o.status==='new'?'accepted':'done'}')">${o.type==='order'&&o.status==='new'?'اقبل':'تم'}</button></div>`).join(''):'<p>مفيش طلبات دلوقتي.</p>';
+    h+=shiftBar()+tables()+(open.length?open.map(o=>`<div class="row ticket ${o.type}"><strong>${esc(o.table_name)}</strong><span>${o.type==='order'?lines(o).map(l=>l.q+' × '+esc(l.n)+' '+esc(l.s)).join('<br>'):o.type==='bill'?'الحساب: '+bill(o)+' ج':'عايز الويتر'}</span><button class="p" onclick="mark('${o.id}','${o.type==='order'&&o.status==='new'?'accepted':'done'}')">${o.type==='order'&&o.status==='new'?'اقبل':'تم'}</button></div>`).join(''):'<p>مفيش طلبات دلوقتي.</p>');
+  }else if(tab==='report'){
+    h+=report();
+  }else if(tab==='staff'){
+    h+=staffTab();
   }else if(tab==='menu'){
     h+=`<h2>ضيف صنف</h2><div class="row"><div class="picks">${[...new Set([...cats(),'مشروبات سخنة','مشروبات ساقعة','شيشة','بيتزا','ساندوتشات','حلويات'])].map(c=>`<button class="${c===lastCat?'p':''}" data-c="${esc(c)}" onclick="choose(this)">${esc(c)}</button>`).join('')}</div><input id="nc" value="${esc(lastCat)}" placeholder="اختار فوق أو اكتب تصنيف جديد"><datalist id="cl">${cats().map(c=>`<option value="${esc(c)}">`).join('')}</datalist><input id="nn" placeholder="اسم الصنف"><input id="np" type="number" placeholder="السعر"><button class="p" onclick="addItem()">ضيف</button></div><h2>المنيو</h2>`+menu.map(m=>`<div class="row"><b>${esc(m.name)}</b><input type="number" value="${+m.price}" onchange="price('${m.id}',this.value)"><button onclick="del('${m.id}')">امسح</button></div>`).join('');
   }else if(tab==='qr'){
@@ -180,7 +223,7 @@ function render(){
   }
   $('view').innerHTML=h;
 }
-async function done(res,ok){if(res.error)return say('حصلت مشكلة: '+res.error.message);say(ok);await loadMenu();await loadOrders();render()}
+async function done(res,ok){if(res.error)return say('حصلت مشكلة: '+res.error.message);say(ok);await loadMenu();await loadOrders();await loadBooks();render()}
 async function mark(id,status){done(await db.from('orders').update({status}).eq('id',id))}
 function choose(b){
   lastCat=$('nc').value=b.dataset.c;
