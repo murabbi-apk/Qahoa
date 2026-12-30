@@ -70,7 +70,7 @@ const $=i=>document.getElementById(i);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const say=t=>$('msg').textContent=t||'';
 const P=new URLSearchParams(location.search), cid=P.get('c');
-let cafe,menu=[],cart={},sugar={},note={},orders=[],tab='orders',owner=false,seen=null,audio,lastCat='',waiters=[],invoices=[],day=new Date().toLocaleDateString('en-CA'),me=globalThis.localStorage?.getItem('waiter')||'';
+let cafe,menu=[],cart={},sugar={},note={},orders=[],tab='orders',owner=false,seen=null,audio,lastCat='',waiters=[],invoices=[],d1=new Date().toLocaleDateString('en-CA'),d2=d1,shifts=[],recent=[],attendance=[],unlocked=false,me=globalThis.localStorage?.getItem('waiter')||'';
 
 async function loadMenu(){
   const {data,error}=await db.from('menu_items').select('*').eq('cafe_id',cafe.id).eq('active',true).order('category');
@@ -149,7 +149,7 @@ async function loadOrders(){
   if(seen&&fresh.some(o=>!seen.has(o.id)))beep();
   seen=new Set(fresh.map(o=>o.id));orders=data;
 }
-async function refresh(){await loadOrders();if(tab==='orders')render()}
+async function refresh(){await loadOrders();if(tab==='orders')await loadBooks();if(tab==='orders')render()}
 function beep(){navigator.vibrate?.(300);if(!audio)return;const o=audio.createOscillator();o.connect(audio.destination);o.start();o.stop(audio.currentTime+.4)}
 const lines=o=>Array.isArray(o.items)?o.items.map(i=>{const m=menu.find(x=>x.id===i?.id);return{n:i?.n??m?.name??'صنف محذوف',p:+(i?.p??m?.price??0),q:+i?.q||0,s:i?.s||''}}):[];
 const sum=l=>l.reduce((t,x)=>t+x.p*x.q,0);
@@ -158,54 +158,104 @@ const bill=b=>sum(open_(b.table_name).flatMap(lines));
 const hm=t=>{const[h,m]=String(t).split(':');return (h%12||12)+':'+m+(h<12?' صباحاً':' مساءً')};
 const pick12=(id,h,pm)=>`<select id="${id}h" aria-label="الساعة">${[1,2,3,4,5,6,7,8,9,10,11,12].map(n=>`<option ${n===h?'selected':''}>${n}</option>`).join('')}</select><select id="${id}m" aria-label="الدقايق"><option>00</option><option>15</option><option>30</option><option>45</option></select><select id="${id}p" aria-label="صباحاً أو مساءً"><option value="0">صباحاً</option><option value="12" ${pm?'selected':''}>مساءً</option></select>`;
 const time24=id=>String($(id+'h').value%12+ +$(id+'p').value).padStart(2,'0')+':'+$(id+'m').value;
-async function loadBooks(){
-  const a=new Date(day+'T00:00:00'),z=new Date(a);z.setDate(z.getDate()+1);
-  const w=await db.from('waiters').select('*').eq('cafe_id',cafe.id).order('from_time');
-  const v=await db.from('invoices').select('*').eq('cafe_id',cafe.id).gte('created_at',a.toISOString()).lt('created_at',z.toISOString()).order('no');
-  if(w.error||v.error)return say('شغّل ملف step5 في Supabase');
-  waiters=w.data||[];invoices=v.data||[];
+const clock=t=>new Date(t).toLocaleString('ar-EG',{day:'numeric',month:'numeric',hour:'numeric',minute:'2-digit'});
+const paid=l=>l.reduce((t,v)=>t+ +v.total,0);
+const openShift=name=>shifts.find(x=>x.waiter===name&&!x.ended_at);
+async function all(table,a,z,col){
+  let out=[];
+  for(let i=0;;i+=1000){
+    const r=await db.from(table).select('*').eq('cafe_id',cafe.id).gte(col,a.toISOString()).lt(col,z.toISOString()).order(col).range(i,i+999);
+    if(r.error){say('شغّل ملفات step5 و step6 في Supabase');return out}
+    out=out.concat(r.data||[]);
+    if((r.data||[]).length<1000)return out;
+  }
 }
-function setMe(i){me=i<0?'':waiters[i].name;globalThis.localStorage?.setItem('waiter',me);render()}
+async function loadBooks(){
+  const w=await db.from('waiters').select('id,name,from_time,to_time').eq('cafe_id',cafe.id).order('from_time');
+  if(w.error)return say('شغّل ملفات step5 و step6 في Supabase');
+  waiters=w.data||[];
+  const since=new Date(Date.now()-1728e5),now=new Date(Date.now()+864e5);
+  recent=await all('invoices',since,now,'created_at');
+  const sh=await db.from('shifts').select('*').eq('cafe_id',cafe.id).or('ended_at.is.null,started_at.gte.'+since.toISOString()).order('started_at');
+  shifts=sh.data||[];
+  if(me&&!openShift(me))me='';
+  const a=new Date(d1+'T00:00:00'),z=new Date(d2+'T00:00:00');z.setDate(z.getDate()+1);
+  invoices=await all('invoices',a,z,'created_at');
+  attendance=await all('shifts',a,z,'started_at');
+}
+function keep(n){me=n;globalThis.localStorage?.setItem('waiter',n)}
+async function enter(i){
+  const w=waiters[i],pin=prompt('الرقم السري بتاع '+w.name);
+  if(!pin)return;
+  const r=await db.rpc('check_in',{p_waiter:w.id,p_pin:pin});
+  if(!r.error)keep(w.name);
+  done(r,'أهلاً '+w.name+'، حضورك اتسجل');
+}
+async function endShift(id){
+  if(!confirm('تقفل الشيفت؟'))return;
+  done(await db.rpc('end_shift',{p_shift:id}),'الشيفت اتقفل');
+}
+async function go(k){
+  say();
+  if(k!=='orders'&&!unlocked){
+    const pin=prompt('رقم صاحب القهوة السري (أول مرة اختار رقم من 4 لـ 8 أرقام)');
+    if(!pin)return;
+    const r=await db.rpc('owner_pin',{p_cafe:cafe.id,p_pin:pin});
+    if(r.error||!r.data)return say(r.error?'شغّل ملف step6':'الرقم غلط');
+    unlocked=true;
+  }
+  if(k==='orders')unlocked=false;
+  tab=k;await loadBooks();render();
+}
 async function pay(i){
   const t=[...new Set(open_().map(o=>o.table_name))][i];
-  if(!me)return say('اختار اسمك وابدأ الشيفت الأول');
+  if(!me)return say('سجل حضورك الأول');
   if(!confirm('ترابيزة '+t+' دفعت '+sum(open_(t).flatMap(lines))+' ج؟'))return;
   const r=await db.rpc('pay_table',{p_cafe:cafe.id,p_table:t,p_waiter:me});
   done(r,'فاتورة رقم '+r.data);
 }
 function shiftBar(){
-  if(!me)return '<h2>ابدأ شيفتك</h2><div class="dock">'+(waiters.map((w,i)=>`<button onclick="setMe(${i})">${esc(w.name)}<br><small>${hm(w.from_time)} - ${hm(w.to_time)}</small></button>`).join('')||'<p>صاحب القهوة يضيف الويترز من تاب الويترز.</p>')+'</div>';
-  const mine=invoices.filter(v=>v.waiter===me);
-  return `<div class="row"><b>${esc(me)}: ${mine.length} فاتورة = ${mine.reduce((t,v)=>t+ +v.total,0)} ج</b><button onclick="setMe(-1)">قفل الشيفت</button></div>`;
+  const mine=me&&openShift(me);
+  if(mine){const l=recent.filter(v=>v.waiter===me&&v.created_at>=mine.started_at);
+    return `<div class="row"><b>${esc(me)}: ${l.length} فاتورة = ${paid(l)} ج</b><small>حضور ${clock(mine.started_at)}</small><button onclick="keep('');render()">بدّل الويتر</button><button onclick="endShift('${mine.id}')">انصراف</button></div>`}
+  return '<h2>سجل حضورك</h2><div class="dock">'+(waiters.map((w,i)=>`<button onclick="enter(${i})">${openShift(w.name)?'🟢 ':''}${esc(w.name)}<br><small>${hm(w.from_time)}</small></button>`).join('')||'<p>صاحب القهوة يضيف الويترز من تاب الويترز.</p>')+'</div>';
 }
 function tables(){
   const l=[...new Set(open_().map(o=>o.table_name))];
   return l.length?'<h2>ترابيزات عليها حساب</h2>'+l.map((t,i)=>`<div class="row ticket bill"><strong>${esc(t)}</strong><span>${sum(open_(t).flatMap(lines))} ج</span><button class="p" onclick="pay(${i})">اتحاسب</button></div>`).join(''):'';
 }
+function range(n){
+  const a=new Date();d2=a.toLocaleDateString('en-CA');a.setDate(a.getDate()-n+1);d1=a.toLocaleDateString('en-CA');
+  loadBooks().then(render);
+}
 function report(){
-  const total=l=>l.reduce((t,v)=>t+ +v.total,0), items={}, by={};
-  invoices.forEach(v=>{(by[v.waiter]??=[]).push(v);lines(v).forEach(x=>items[x.n]=(items[x.n]||0)+x.q)});
-  return `<div class="row"><b>جرد يوم</b><input type="date" value="${day}" onchange="day=this.value;loadBooks().then(render)"></div>
-  <div class="row ticket"><strong>${total(invoices)}</strong><span>ج · ${invoices.length} فاتورة<br>لسه متحصلش: ${sum(open_().flatMap(lines))} ج</span></div>
-  <h2>الويترز</h2>`+Object.entries(by).map(([n,l])=>{const w=waiters.find(x=>x.name===n);return `<div class="row"><b>${esc(n)}</b><small>${w?hm(w.from_time)+' - '+hm(w.to_time):''}</small><span>${l.length} فاتورة · ${total(l)} ج</span></div>`}).join('')+
+  const items={},by={};
+  const row=n=>by[n]??={n:0,t:0,d:0,h:0};
+  invoices.forEach(v=>{const r=row(v.waiter);r.n++;r.t+=+v.total;lines(v).forEach(x=>items[x.n]=(items[x.n]||0)+x.q)});
+  attendance.forEach(x=>{const r=row(x.waiter);r.d++;r.h+=((x.ended_at?new Date(x.ended_at):new Date())-new Date(x.started_at))/36e5});
+  return `<h2>الجرد العام</h2><div class="dock"><button onclick="range(1)">النهارده</button><button onclick="range(7)">٧ أيام</button><button onclick="range(30)">٣٠ يوم</button></div>
+  <div class="row">من<input type="date" value="${d1}" onchange="d1=this.value;loadBooks().then(render)">إلى<input type="date" value="${d2}" onchange="d2=this.value;loadBooks().then(render)"></div>
+  <div class="row ticket"><strong>${paid(invoices)}</strong><span>ج · ${invoices.length} فاتورة<br>لسه متحصلش دلوقتي: ${sum(open_().flatMap(lines))} ج</span></div>
+  <h2>الويترز</h2>`+Object.entries(by).map(([n,r])=>`<div class="row"><b>${esc(n)}</b><span>${r.n} فاتورة · ${r.t} ج<br><small>${r.d} شيفت · ${r.h.toFixed(1)} ساعة</small></span></div>`).join('')+
   '<h2>أكتر الأصناف</h2>'+Object.entries(items).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([n,q])=>`<div class="row"><b>${esc(n)}</b><span>${q}</span></div>`).join('')+
-  '<h2>الفواتير</h2>'+invoices.map(v=>`<details class="row"><summary>#${v.no} · ترابيزة ${esc(v.table_name)} · ${+v.total} ج · ${esc(v.waiter)}</summary>${lines(v).map(x=>`<div>${x.q} × ${esc(x.n)} = ${x.p*x.q} ج</div>`).join('')}</details>`).join('');
+  '<h2>الفواتير</h2>'+invoices.slice(-100).reverse().map(v=>`<details class="row"><summary>#${v.no} · ترابيزة ${esc(v.table_name)} · ${+v.total} ج · ${esc(v.waiter)} · ${clock(v.created_at)}</summary>${lines(v).map(x=>`<div>${x.q} × ${esc(x.n)} = ${x.p*x.q} ج</div>`).join('')}</details>`).join('');
 }
 function staffTab(){
-  return `<h2>ضيف ويتر</h2><div class="row"><input id="wn" maxlength="30" placeholder="اسم الويتر"></div><div class="row"><b>من</b>${pick12('f',8,false)}</div><div class="row"><b>إلى</b>${pick12('t',4,true)}</div><button class="p" onclick="addWaiter()">ضيف الويتر</button><h2>الويترز</h2>`+
-  (waiters.map(w=>`<div class="row"><b>${esc(w.name)}</b><small>من ${hm(w.from_time)} إلى ${hm(w.to_time)}</small><button onclick="delWaiter('${w.id}')">امسح</button></div>`).join('')||'<p>لسه مفيش ويترز.</p>');
+  return '<h2>الحضور والانصراف</h2>'+(shifts.slice().reverse().map(x=>`<div class="row"><b>${x.ended_at?'':'🟢 '}${esc(x.waiter)}</b><small>حضور ${clock(x.started_at)}<br>${x.ended_at?'انصراف '+clock(x.ended_at):'لسه موجود'}</small>${x.ended_at?'':`<button onclick="endShift('${x.id}')">اقفل الشيفت</button>`}</div>`).join('')||'<p>محدش سجل حضور.</p>')+
+  `<h2>ضيف ويتر</h2><div class="row"><input id="wn" maxlength="30" placeholder="اسم الويتر"><input id="wp" inputmode="numeric" maxlength="8" placeholder="رقم سري"></div><div class="row"><b>من</b>${pick12('f',8,false)}</div><div class="row"><b>إلى</b>${pick12('t',4,true)}</div><button class="p" onclick="addWaiter()">ضيف الويتر</button><h2>الويترز</h2>`+
+  waiters.map(w=>`<div class="row"><b>${esc(w.name)}</b><small>من ${hm(w.from_time)} إلى ${hm(w.to_time)}</small><button onclick="delWaiter('${w.id}')">امسح</button></div>`).join('');
 }
 async function addWaiter(){
-  const name=$('wn').value.trim();
-  if(!name)return say('اكتب اسم الويتر');
-  done(await db.from('waiters').insert({cafe_id:cafe.id,name,from_time:time24('f'),to_time:time24('t')}),'اتضاف');
+  const name=$('wn').value.trim(),pin=$('wp').value.trim();
+  if(!name||!/^\d{4,8}$/.test(pin))return say('اكتب الاسم ورقم سري من 4 لـ 8 أرقام');
+  done(await db.rpc('add_waiter',{p_cafe:cafe.id,p_name:name,p_from:time24('f'),p_to:time24('t'),p_pin:pin}),'اتضاف');
 }
-async function delWaiter(id){done(await db.from('waiters').delete().eq('id',id),'اتمسح')}
+async function delWaiter(id){if(confirm('تمسح الويتر؟'))done(await db.from('waiters').delete().eq('id',id),'اتمسح')}
 function render(){
   $('title').textContent=cafe.name;
   const tabs=[['orders','الطلبات']].concat(owner?[['report','الجرد'],['staff','الويترز'],['menu','المنيو'],['qr','QR'],['sub','الاشتراك']]:[]);
   if(!active()&&owner)tab='sub';
-  let h=`<div class="dock">${tabs.map(([k,n])=>`<button class="${k===tab?'p':''}" onclick="tab='${k}';say();render()">${n}</button>`).join('')}<button onclick="logout()">خروج</button></div>`;
+  let h=`<div class="dock">${tabs.map(([k,n])=>`<button class="${k===tab?'p':''}" onclick="go('${k}')">${n}</button>`).join('')}<button onclick="logout()">خروج</button></div>`;
   if(!active()&&!owner)h+='<p>الاشتراك خلص، بلّغ صاحب الكافيه.</p>';
   else if(tab==='orders'){
     const open=orders.filter(o=>o.status!=='done');
